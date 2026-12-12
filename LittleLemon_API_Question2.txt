@@ -1,0 +1,295 @@
+Little Lemon API - Question 2
+Customer Menu, Cart, and Order Workflow
+
+Project evidence: This response describes the implemented project in
+LittleLemonDRF/views.py, LittleLemonDRF/serializers.py,
+LittleLemonDRF/urls.py, LittleLemon/settings.py, and LittleLemonDRF/tests.py.
+
+PART A - CUSTOMER REGISTRATION AND AUTHENTICATION
+
+The project includes Djoser URLs, so a new customer registers by sending a
+POST request to the Djoser user endpoint:
+
+POST /api/users/
+Content-Type: application/json
+
+{
+  "username": "<desired-username>",
+  "email": "<customer-email>",
+  "password": "<password>",
+  "re_password": "<password>"
+}
+
+The request submits a username, email address, password, and password
+confirmation. A valid registration request normally returns 201 Created with
+the new public user information. Djoser also supplies standard account,
+password, and token routes through the included URLs. No real password should
+be submitted in this report.
+
+After registration, the customer authenticates by creating a token:
+
+POST /api/token/login/
+Authorization is not required for this login request.
+Content-Type: application/json
+
+{
+  "username": "<registered-username>",
+  "password": "<password>"
+}
+
+This is the Djoser/Django REST Framework token login endpoint. A valid login
+normally returns 200 OK with an authentication token. Invalid credentials
+return an authentication error.
+
+The token is sent with each protected request:
+
+Authorization: Token <authentication-token>
+
+The project also enables SessionAuthentication. With token authentication,
+the REST framework derives request.user from the submitted token; with session
+authentication, it derives request.user from the logged-in Django session.
+Views can then identify the authenticated user's id and use request.user as the
+owner of carts and orders.
+
+A newly registered user belongs to neither the "Manager" nor "Delivery crew"
+Django group. The IsCustomer permission therefore treats that authenticated
+user as a customer by default.
+
+PART B - MENU DISCOVERY, FILTERING, SORTING, AND PAGINATION
+
+The customer browses menu items and categories with authenticated GET requests.
+Menu reads are allowed for authenticated users, including customers.
+
+Retrieve all menu items:
+
+GET /api/menu-items
+Authorization: Token <customer-token>
+
+Expected result: 200 OK with a paginated response containing a count and a
+results array.
+
+Retrieve one menu item:
+
+GET /api/menu-items/{menuItem}
+Authorization: Token <customer-token>
+
+Expected result: 200 OK with the menu item's id, title, price, featured value,
+and category. A nonexistent id returns 404 Not Found.
+
+Browse category information:
+
+GET /api/categories
+Authorization: Token <customer-token>
+
+Expected result: 200 OK with category records. A menu item can also be filtered
+by category with category=<category-slug>.
+
+Representative filtering/search/sorting request:
+
+GET /api/menu-items?category=mains&search=pasta&ordering=-price&page_size=5
+Authorization: Token <customer-token>
+
+The customer is requesting items in the "mains" category that match "pasta" in
+title or category title, ordered by descending price, with up to five items per
+page. Expected result: 200 OK and a paginated response containing only matching
+items. Invalid featured or price values and invalid price ranges produce 400 Bad
+Request validation responses.
+
+The supported menu query parameters are:
+
+* category=<slug>, for example category=mains
+* featured=true or featured=false (1 and 0 are also accepted)
+* min_price=<decimal>
+* max_price=<decimal>
+* search=<text>
+* ordering=<field>, for ascending order
+* ordering=-<field>, for descending order
+
+The ordering fields include id, title, price, featured, and category__title.
+For example, ascending price is ordering=price and descending price is
+ordering=-price.
+
+Representative pagination request:
+
+GET /api/menu-items?page=2&page_size=2
+Authorization: Token <customer-token>
+
+PageNumberPagination is configured with a default page size of 10, a
+page_size query parameter, and a maximum of 100 items per page. This request
+asks for the second page containing two menu items. The response is 200 OK and
+has count, next, previous, and results fields:
+
+{
+  "count": 12,
+  "next": "http://localhost:8000/api/menu-items?page=3&page_size=2",
+  "previous": "http://localhost:8000/api/menu-items?page=1&page_size=2",
+  "results": [
+    {"id": 3, "title": "<item>", "price": "<price>",
+     "featured": false, "category": 1}
+  ]
+}
+
+Next and previous may be null at the first or last page.
+
+PART C - CUSTOMER CART
+
+The customer cart endpoint is /api/cart/menu-items.
+
+Retrieve cart contents:
+
+GET /api/cart/menu-items
+Authorization: Token <customer-token>
+
+GET is restricted to the IsCustomer permission and returns 200 OK with only the
+cart records for request.user. An empty cart is an empty JSON array.
+
+Add an item or increase an existing quantity:
+
+POST /api/cart/menu-items
+Authorization: Token <customer-token>
+Content-Type: application/json
+
+{
+  "menuitem_id": 3,
+  "quantity": 2
+}
+
+The project serializer accepts menuitem_id and also accepts menuitem as the
+menu item field:
+
+{"menuitem": 3, "quantity": 2}
+
+The customer submits only the menu item reference and quantity. The backend:
+
+* obtains the menu item;
+* copies its current price into unit_price;
+* calculates price = unit_price * quantity;
+* assigns the authenticated request.user as the Cart.user owner; and
+* if the same menu item already exists in the customer's cart, adds the new
+  quantity to the existing cart quantity.
+
+For the first addition of an item, a successful response is 201 Created. If the
+item is already in the user's cart and quantity is increased, the response is
+200 OK. The test implementation demonstrates that adding quantity 2 to a
+12.50 item produces a price of 25.00, then adding quantity 1 produces a total
+cart quantity of 3:
+
+response = self.client.post(
+    '/api/cart/menu-items',
+    {'menuitem_id': self.menu_item.pk, 'quantity': 2},
+)
+self.assertEqual(response.status_code, 201)
+self.assertEqual(response.data['price'], '25.00')
+
+Quantity must be from 1 to 32767. The backend also rejects an aggregate quantity
+or calculated cart total that exceeds its supported limits with 400 Bad Request.
+Invalid menu item ids and invalid quantity values are validation errors.
+
+Clear the cart:
+
+DELETE /api/cart/menu-items
+Authorization: Token <customer-token>
+
+DELETE deletes only Cart rows owned by request.user and returns 200 OK.
+
+The CartView's IsCustomer permission prevents managers and delivery crew from
+using the customer cart endpoint. The code also queries or creates cart records
+with user=request.user. It has no request field for an arbitrary cart owner.
+This prevents a customer from creating cart records on behalf of another user;
+even if a foreign owner id were supplied, CartAddSerializer does not accept it
+and ownership is assigned from the authenticated request.
+
+PART D - CREATING AND RETRIEVING CUSTOMER ORDERS
+
+Place an order:
+
+POST /api/orders
+Authorization: Token <customer-token>
+
+The POST body is empty. The customer cannot submit a separate user, order total,
+or order items; the implementation uses the authenticated request and database
+records.
+
+The order creation process is:
+
+1. OrderCollectionPermission verifies that request.user is authenticated and
+   belongs to the customer role.
+2. The view retrieves that customer's cart records with
+   Cart.objects.filter(user=request.user).
+3. If the cart is empty, it returns 400 Bad Request with:
+   {"detail": "Cannot create an order from an empty cart."}
+4. Inside a database transaction, it calculates total as the sum of the cart
+   item price values.
+5. It creates an Order with user=request.user, status=False, total=<calculated>,
+   and date=the current local date.
+6. For every cart row, it creates an OrderItem with the menu item, quantity,
+   unit_price, and price copied to the order. The order-item records preserve
+   the values at purchase time.
+7. It deletes the customer's Cart records.
+8. It returns 201 Created with the order serializer data.
+
+Implemented evidence:
+
+cart_items = list(Cart.objects.filter(user=request.user))
+...
+order = Order.objects.create(
+    user=request.user,
+    status=False,
+    total=total,
+    date=timezone.localdate(),
+)
+Cart.objects.filter(user=request.user).delete()
+return Response(OrderSerializer(order).data, status=201)
+
+The test suite demonstrates that adding three 12.50 items and posting
+/api/orders produces total 37.50, one order item, a new order for the customer,
+and an empty cart. It also confirms that a second POST with an empty cart
+returns 400.
+
+Retrieve the customer's order history:
+
+GET /api/orders
+Authorization: Token <customer-token>
+
+Expected result: 200 OK with a paginated list containing only orders whose
+user is the authenticated customer. The collection is filtered by
+queryset.filter(user=user). The list supports status, delivery_crew, date,
+search, ordering, and page-number pagination.
+
+Retrieve one customer order:
+
+GET /api/orders/{orderId}
+Authorization: Token <customer-token>
+
+Expected result: 200 OK only if the order belongs to the authenticated customer.
+The detail view's get_queryset is:
+
+return queryset.filter(user=user)
+
+Ownership therefore prevents a customer from using another customer's id.
+The test suite verifies this by logging in as another customer and requesting
+the original customer's order id. The response is 404 Not Found, rather than
+exposing or returning the other customer's order.
+
+Other invalid requests include:
+
+* POST /api/orders with an empty cart: 400 Bad Request.
+* An order id that does not exist: 404 Not Found.
+* An order belonging to another customer: 404 Not Found for that customer's
+  detail query.
+* An unauthenticated request: normally 401 Unauthorized.
+* A manager or delivery crew user attempting to create an order: 403 Forbidden
+  because only the IsCustomer role may POST to the collection.
+
+COMPLETE WORKFLOW
+
+Together, these endpoints form the customer journey. A visitor registers at
+/api/users/, logs in at /api/token/login/, and receives a token. The token
+identifies the request.user on protected requests. The customer uses
+/api/menu-items and /api/categories to discover menu products and applies the
+project's filtering, search, ordering, and pagination features. The customer
+adds menu items to /api/cart/menu-items; the backend calculates prices and
+assigns the cart to request.user. POST /api/orders converts that customer's
+cart into an immutable order snapshot, creates order-item records, calculates
+the total, clears the cart, and then allows the customer to retrieve only their
+own order history and individual orders.

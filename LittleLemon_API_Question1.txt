@@ -1,0 +1,311 @@
+Little Lemon API - Question 1
+Authentication, Permissions, Menu Management, and Delivery Operations
+
+Project evidence: This response describes the implemented project in
+LittleLemonDRF/views.py, LittleLemonDRF/serializers.py,
+LittleLemonDRF/urls.py, LittleLemon/settings.py, and LittleLemonDRF/tests.py.
+
+PART A - AUTHENTICATION AND ROLES
+
+Authentication
+
+The project uses Djoser together with Django REST Framework token authentication.
+The settings in LittleLemon/settings.py enable both SessionAuthentication and
+TokenAuthentication. The Djoser authentication routes are included at /api/,
+including the authtoken route. The token endpoint is therefore:
+
+POST /api/token/login/
+
+Representative request:
+POST /api/token/login/
+Content-Type: application/json
+
+{
+  "username": "<registered-username>",
+  "password": "<password>"
+}
+
+The credentials are a registered Django username and password. A successful
+request returns a token in the response. The project should not submit real
+passwords or authentication tokens in this report.
+
+For a protected API request, the token is sent in the Authorization header:
+
+Authorization: Token <token>
+
+An invalid or missing token is an authentication failure, normally 401
+Unauthorized. Session authentication is also enabled for browser and Django
+session use.
+
+Roles
+
+The application distinguishes roles from Django user data and group membership:
+
+* Administrator: Django's built-in is_staff or is_superuser status. The Django
+  administration site is available at /admin/. In this implementation, API
+  authorization is primarily group-based rather than based on is_superuser.
+  Therefore, an administrator who needs to use the REST API's manager
+  operations should also belong to the "Manager" Django Group.
+* Manager: the user belongs to the Django Group named "Manager".
+* Delivery crew member: the user belongs to the Django Group named
+  "Delivery crew".
+* Customer: the user is authenticated but belongs to neither the Manager nor
+  the Delivery crew group.
+
+The role checks in views.py confirm this distinction:
+
+def user_is_in_group(user, group_name):
+    return user.groups.filter(name=group_name).exists()
+
+class IsCustomer(BasePermission):
+    def has_permission(self, request, view):
+        return bool(
+            request.user
+            and request.user.is_authenticated
+            and not user_is_in_group(request.user, 'Manager')
+            and not user_is_in_group(request.user, 'Delivery crew')
+        )
+
+Any authenticated user who belongs to neither business group is treated as a
+customer by default. An account does not need a separate customer database flag.
+
+PART B - USER-GROUP MANAGEMENT
+
+Only a user in the Manager group may manage the group membership routes:
+
+GET  /api/groups/manager/users
+POST /api/groups/manager/users
+DELETE /api/groups/manager/users/{userId}
+
+GET  /api/groups/delivery-crew/users
+POST /api/groups/delivery-crew/users
+DELETE /api/groups/delivery-crew/users/{userId}
+
+GET retrieves the users in the named group. POST expects a user_id and adds that
+existing Django user to the group. DELETE removes that user from the named group.
+The route layer creates a GroupUsersView or GroupUserDetailView with the exact
+group name, and both views use IsManager.
+
+Representative request:
+
+POST /api/groups/delivery-crew/users
+Authorization: Token <manager-token>
+Content-Type: application/json
+
+{"user_id": 12}
+
+If the user with id 12 exists and the manager is authenticated, the view:
+
+1. validates user_id;
+2. creates or retrieves the "Delivery crew" group;
+3. adds the user to that group; and
+4. returns 201 Created with the user's id, username, and email.
+
+Relevant implemented behavior:
+
+response = self.client.post(
+    '/api/groups/delivery-crew/users',
+    {'user_id': self.user.pk},
+)
+self.assertEqual(response.status_code, 201)
+
+An authenticated customer or delivery crew member may try to call these routes,
+but the IsManager permission denies the request with 403 Forbidden. An
+unauthenticated request is rejected as an authentication failure (normally 401
+Unauthorized). An unknown user id on DELETE is 404 Not Found.
+
+PART C - MENU MANAGEMENT
+
+The menu routes are:
+
+/api/menu-items
+/api/menu-items/{menuItem}
+
+MenuItemView supports:
+
+* GET /api/menu-items - retrieve menu items
+* POST /api/menu-items - create a menu item
+* GET /api/menu-items/{menuItem} - retrieve one menu item
+* PUT /api/menu-items/{menuItem} - replace/update a menu item
+* PATCH /api/menu-items/{menuItem} - partially update a menu item
+* DELETE /api/menu-items/{menuItem} - delete a menu item
+
+The permission class IsAuthenticatedManagerOrReadOnly requires authentication
+for every menu request. It allows GET requests to authenticated customers,
+delivery crew members, managers, and appropriately authorized administrators.
+POST, PUT, PATCH, and DELETE require membership in the Manager group.
+
+This means:
+
+* A customer can retrieve all items and one item. A customer cannot create,
+  update, change featured, or delete an item.
+* A delivery crew member can retrieve all items and one item, but cannot modify
+  menu items.
+* A manager or an administrator who is also in the Manager group can create,
+  update, partially update, and delete menu items.
+* A manager or delivery crew member who has not authenticated receives the
+  authentication failure for a protected request.
+
+Menu reads support filtering and browsing. The collection view supports category
+and featured filters, minimum/maximum price filters, text search, ordering, and
+pagination. Representative query parameters include:
+
+GET /api/menu-items?category=mains&featured=true
+GET /api/menu-items?search=pasta&ordering=price&page=1&page_size=10
+
+The menu serializer accepts id, title, price, featured, and category. For
+example, an authenticated manager can create:
+
+POST /api/menu-items
+Authorization: Token <manager-token>
+Content-Type: application/json
+
+{
+  "title": "Soup",
+  "price": "8.00",
+  "featured": false,
+  "category": 1
+}
+
+A valid request returns 201 Created with the new menu item. A successful PUT or
+PATCH returns 200 OK. PATCH can change only featured, for example:
+
+PATCH /api/menu-items/12
+Authorization: Token <manager-token>
+Content-Type: application/json
+
+{"featured": true}
+
+This returns 200 OK with featured set to true. A valid DELETE returns
+204 No Content. A request for an unknown menu item returns 404 Not Found.
+
+The implementation test demonstrates this behavior:
+
+response = self.client.post('/api/menu-items', menu_item_data)
+self.assertEqual(response.status_code, 201)
+
+response = self.client.patch(menu_item_url, {'featured': True})
+self.assertEqual(response.status_code, 200)
+self.assertTrue(response.data['featured'])
+
+response = self.client.delete(menu_item_url)
+self.assertEqual(response.status_code, 204)
+
+It also verifies that a customer receives 403 Forbidden for POST, PUT, PATCH,
+DELETE, and category creation, and that the original menu item remains unchanged.
+The project applies the same class permission to the delivery crew member.
+
+PART D - MANAGER AND DELIVERY CREW ORDER WORKFLOW
+
+The order routes are:
+
+GET  /api/orders
+POST /api/orders
+GET  /api/orders/{orderId}
+PUT  /api/orders/{orderId}
+PATCH /api/orders/{orderId}
+DELETE /api/orders/{orderId}
+
+The order collection permission allows authenticated users to retrieve orders,
+but only customers can create an order. The order query is automatically scoped
+by role:
+
+* Manager: can retrieve every order.
+* Delivery crew: can retrieve only orders assigned to that delivery crew user.
+* Customer: can retrieve only orders owned by that customer.
+
+A manager can assign a delivery crew member through PUT or PATCH on the order
+detail route. The delivery_crew field is restricted by the serializer to users
+in the "Delivery crew" group:
+
+delivery_crew = serializers.PrimaryKeyRelatedField(
+    queryset=User.objects.filter(groups__name='Delivery crew'),
+    allow_null=True,
+    required=False,
+)
+
+Representative manager assignment request:
+
+PUT /api/orders/15
+Authorization: Token <manager-token>
+Content-Type: application/json
+
+{
+  "delivery_crew": 7,
+  "status": false
+}
+
+A successful request returns 200 OK and the assigned delivery crew id. In this
+project, status is a Boolean:
+
+* status = false (which corresponds to 0) and a non-null delivery_crew means the
+  order is out for delivery.
+* status = true (which corresponds to 1) means the order has been delivered.
+
+The status filter accepts both false/true and 0/1 forms.
+
+The delivery crew member then retrieves only assigned orders with:
+
+GET /api/orders
+Authorization: Token <delivery-crew-token>
+
+A delivery crew user updates an assigned order with PATCH:
+
+PATCH /api/orders/15
+Authorization: Token <delivery-crew-token>
+Content-Type: application/json
+
+{"status": true}
+
+The successful result is 200 OK with status true. The crew member's serializer
+contains only the status field, and partial_update also rejects any payload
+containing another field. For example:
+
+PATCH /api/orders/15
+
+{"status": false, "total": "0.00"}
+
+is rejected with 400 Bad Request, and the original order total is unchanged.
+This is a field-level authorization and validation restriction, not merely an
+ownership restriction:
+
+if set(request.data.keys()) != {'status'}:
+    raise ValidationError(
+        {'detail': 'Delivery crew can only update status.'}
+    )
+
+The delivery crew is also restricted to PATCH. PUT or DELETE on an order by a
+delivery crew member is denied with 403 Forbidden. A crew member cannot view or
+modify an order assigned to another crew member because get_queryset filters
+orders by delivery_crew=self.request.user.
+
+The relevant implementation test confirms:
+
+self.client.force_authenticate(self.delivery_crew)
+response = self.client.patch(
+    f'/api/orders/{order_id}',
+    {'status': False, 'total': '0.00'},
+)
+self.assertEqual(response.status_code, 400)
+
+response = self.client.patch(
+    f'/api/orders/{order_id}',
+    {'status': False},
+)
+self.assertEqual(response.status_code, 200)
+
+response = self.client.put(
+    f'/api/orders/{order_id}',
+    {'status': True},
+)
+self.assertEqual(response.status_code, 403)
+
+Why authentication is not sufficient
+
+Authentication proves who the user is. Authorization proves what that identity
+may do. The Little Lemon API therefore combines Django authentication/token
+validation with role-based permission classes and object/field restrictions.
+For example, every customer is authenticated, but a customer cannot manage
+menu items or groups. A manager can manage menu and order assignment, while a
+delivery crew member can change only status on assigned orders. Customer order
+ownership is also enforced separately from role membership.
